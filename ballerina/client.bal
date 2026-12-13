@@ -37,11 +37,20 @@ final http:RetryConfig & readonly DEFAULT_RETRY_CONFIG = {
 // A backstop on how much of a single blob is read into memory. Unset, `maxEntityBodySize`
 // defaults to -1, i.e. unlimited — and a blob container is exactly where a multi-gigabyte
 // object turns up, so one oversized blob could otherwise exhaust the heap and take every
-// concurrent load down with it. A blob above this cap fails that one blob, which a folder
-// listing then skips like any other per-blob failure.
+// concurrent load down with it. A blob above this cap fails that one blob; a folder listing
+// skips it from its listed size, before downloading it (see `maxBlobSize`).
 final http:ResponseLimitConfigs & readonly DEFAULT_RESPONSE_LIMITS = {
     maxEntityBodySize: 104857600
 };
+
+// The largest blob a loader-built client can download: its effective `maxEntityBodySize`, or
+// `()` when that is unlimited. Checked against the listed size, so a blob that would only fail
+// at the cap is not downloaded up to it first.
+isolated function maxBlobSize(blobs:ConnectionConfig config) returns int? {
+    http:ResponseLimitConfigs? limits = applyConnectionDefaults(config).responseLimits;
+    int maxSize = limits is () ? -1 : limits.maxEntityBodySize;
+    return maxSize > 0 ? maxSize : ();
+}
 
 // Constructs the Azure Blob Storage connector client from the connector's own
 // `ConnectionConfig` (Shared Key or SAS), wrapping any construction failure as an `ai:Error`.

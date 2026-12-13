@@ -66,7 +66,10 @@ public isolated class TextDataLoader {
         blobs:BlobClient blobClient = azureConnection is blobs:BlobClient
             ? azureConnection
             : check newBlobClient(azureConnection);
-        self.loader = new (new ConnectorBlobStore(blobClient), resolved);
+        // Only a loader-built client has a size cap the loader knows; a caller-supplied client
+        // is left to enforce its own.
+        int? sizeLimit = azureConnection is blobs:BlobClient ? () : maxBlobSize(azureConnection);
+        self.loader = new (new ConnectorBlobStore(blobClient), resolved, sizeLimit);
     }
 
     # Loads the configured Azure Blob Storage documents.
@@ -128,10 +131,13 @@ isolated function resolveSources(Source[] sources) returns ResolvedSource[]|ai:E
 isolated class BlobLoader {
     private final BlobStore store;
     private final readonly & ResolvedSource[] sources;
+    // The largest blob the client can download, or `()` when it is unknown or unlimited.
+    private final int? sizeLimit;
 
-    isolated function init(BlobStore store, ResolvedSource[] sources) {
+    isolated function init(BlobStore store, ResolvedSource[] sources, int? sizeLimit = ()) {
         self.store = store;
         self.sources = sources.cloneReadOnly();
+        self.sizeLimit = sizeLimit;
     }
 
     isolated function load() returns ai:Document[]|ai:Document|ai:Error {
@@ -307,6 +313,15 @@ isolated class BlobLoader {
                 skipped += 1;
                 continue;
             }
+            // Checked on the listed size too, so a blob above the response-size cap is not
+            // downloaded up to the cap only to fail there.
+            if self.exceedsSizeLimit(entry) {
+                log:printWarn("Skipping an Azure Blob Storage file larger than the response-size limit",
+                        fileName = name, container = container, fileSize = entry.contentLength ?: 0d,
+                        sizeLimit = self.sizeLimit ?: 0);
+                skipped += 1;
+                continue;
+            }
             ai:TextDocument|ai:Error document = self.fetchAndBuild(container, entry, kind);
             if document is ai:Error {
                 if isScannedPdfError(document) {
@@ -314,8 +329,8 @@ isolated class BlobLoader {
                             "text layer, and OCR is not supported", fileName = name, container = container);
                 } else {
                     // Any reason at all: content that will not decode, a corrupt Office file, a
-                    // blob above the response-size cap, a 403 on this one blob. The walk
-                    // continues either way.
+                    // blob of unlisted size above the response-size cap, a 403 on this one blob.
+                    // The walk continues either way.
                     log:printWarn("Skipping an Azure Blob Storage file that could not be loaded",
                             fileName = name, container = container, reason = document.message());
                 }
@@ -325,6 +340,14 @@ isolated class BlobLoader {
             documents.push(document);
         }
         return skipped;
+    }
+
+    // Whether a blob's listed size is above the client's response-size limit. A blob whose size
+    // is not known is downloaded, and the cap itself still applies to it.
+    private isolated function exceedsSizeLimit(BlobEntry entry) returns boolean {
+        int? sizeLimit = self.sizeLimit;
+        decimal? size = entry.contentLength;
+        return sizeLimit is int && size is decimal && size > <decimal>sizeLimit;
     }
 
     // Downloads a blob's content and converts it into an `ai:TextDocument`. Only ever called

@@ -195,6 +195,34 @@ isolated function testUnsupportedBlobInAListingIsSkippedWithoutDownloading() ret
     test:assertEquals(store.fetchCount(), 4, "Only the four supported blobs were downloaded");
 }
 
+// ---- response-size limit: oversized listed blobs are never downloaded --------
+
+@test:Config {}
+isolated function testOversizedBlobInAListingIsSkippedWithoutDownloading() returns error? {
+    MockBlob[] sized = [
+        {container: "docs", name: "small.txt", contentType: "text/plain", content: "ok".toBytes()},
+        {container: "docs", name: "exact.txt", contentType: "text/plain", content: "12345".toBytes()},
+        {container: "docs", name: "large.txt", contentType: "text/plain", content: "too large".toBytes()}
+    ];
+    MockBlobStore store = new (sized);
+    BlobLoader loader = new (store, check resolveSources([{container: "docs"}]), 5);
+    ai:Document[]|ai:Document result = check loader.load();
+    assertLoaded(result is ai:Document[] ? result : [result], ["small.txt", "exact.txt"],
+            "A blob at the limit loads; one above it is skipped and the walk continues");
+    test:assertEquals(store.fetchedNames().indexOf("large.txt"), (),
+            "The listed size is checked first, so an oversized blob is never fetched");
+}
+
+@test:Config {}
+isolated function testNoSizeLimitLoadsLargeBlobsAsBefore() returns error? {
+    // No limit is passed for a caller-supplied client, whose own cap the loader cannot see.
+    MockBlobStore store = new ([
+        {container: "docs", name: "large.txt", contentType: "text/plain", content: "too large".toBytes()}
+    ]);
+    ai:Document[] documents = check loadAll(store, [{container: "docs"}]);
+    assertLoaded(documents, ["large.txt"], "Without a known limit, every blob is downloaded");
+}
+
 // ---- includeExtensions -------------------------------------------------------
 
 @test:Config {}

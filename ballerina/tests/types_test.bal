@@ -143,6 +143,22 @@ isolated function testDefaultRetryConfigDoesNotRetry403() {
     test:assertTrue(DEFAULT_RETRY_CONFIG.statusCodes.indexOf(429) !is ());
 }
 
+@test:Config {}
+isolated function testMaxBlobSizeFollowsTheEffectiveLimit() {
+    blobs:ConnectionConfig config = {
+        accountName: "contosostorage",
+        accessKeyOrSAS: "?sv=2022-11-02&sig=abc",
+        authorizationMethod: blobs:SAS
+    };
+    test:assertEquals(maxBlobSize(config), DEFAULT_RESPONSE_LIMITS.maxEntityBodySize,
+            "The default cap applies when the caller set none");
+    config.responseLimits = {maxEntityBodySize: 1000};
+    test:assertEquals(maxBlobSize(config), 1000, "An explicit cap is the limit");
+    http:ResponseLimitConfigs unlimited = {};
+    config.responseLimits = unlimited;
+    test:assertEquals(maxBlobSize(config), (), "An explicitly unlimited body size means no size check");
+}
+
 // ---- BlobEntry shape ---------------------------------------------------------
 
 @test:Config {}
