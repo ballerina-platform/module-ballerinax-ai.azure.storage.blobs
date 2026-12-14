@@ -154,6 +154,8 @@ isolated function testMaxBlobSizeFollowsTheEffectiveLimit() {
             "The default cap applies when the caller set none");
     config.responseLimits = {maxEntityBodySize: 1000};
     test:assertEquals(maxBlobSize(config), 1000, "An explicit cap is the limit");
+    config.responseLimits = {maxEntityBodySize: 0};
+    test:assertEquals(maxBlobSize(config), 0, "A cap of 0 is still a limit, as in the HTTP client");
     http:ResponseLimitConfigs unlimited = {};
     config.responseLimits = unlimited;
     test:assertEquals(maxBlobSize(config), (), "An explicitly unlimited body size means no size check");

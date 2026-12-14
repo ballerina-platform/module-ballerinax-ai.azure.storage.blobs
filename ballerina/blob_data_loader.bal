@@ -314,11 +314,13 @@ isolated class BlobLoader {
                 continue;
             }
             // Checked on the listed size too, so a blob above the response-size cap is not
-            // downloaded up to the cap only to fail there.
-            if self.exceedsSizeLimit(entry) {
+            // downloaded up to the cap only to fail there. A blob whose size is not listed is
+            // downloaded, and the cap itself still applies to it.
+            int? sizeLimit = self.sizeLimit;
+            decimal? size = entry.contentLength;
+            if sizeLimit is int && size is decimal && size > <decimal>sizeLimit {
                 log:printWarn("Skipping an Azure Blob Storage file larger than the response-size limit",
-                        fileName = name, container = container, fileSize = entry.contentLength ?: 0d,
-                        sizeLimit = self.sizeLimit ?: 0);
+                        fileName = name, container = container, fileSize = size, sizeLimit = sizeLimit);
                 skipped += 1;
                 continue;
             }
@@ -340,14 +342,6 @@ isolated class BlobLoader {
             documents.push(document);
         }
         return skipped;
-    }
-
-    // Whether a blob's listed size is above the client's response-size limit. A blob whose size
-    // is not known is downloaded, and the cap itself still applies to it.
-    private isolated function exceedsSizeLimit(BlobEntry entry) returns boolean {
-        int? sizeLimit = self.sizeLimit;
-        decimal? size = entry.contentLength;
-        return sizeLimit is int && size is decimal && size > <decimal>sizeLimit;
     }
 
     // Downloads a blob's content and converts it into an `ai:TextDocument`. Only ever called

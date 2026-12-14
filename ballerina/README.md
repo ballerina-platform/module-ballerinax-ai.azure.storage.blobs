@@ -166,7 +166,7 @@ When the loader constructs its own client from a `blobs:ConnectionConfig`, it fi
 | Setting | Default applied | Rationale |
 | --- | --- | --- |
 | `retryConfig` | 4 retries (up to 5 requests in total), 1 s interval, backoff factor 2.0, max wait 20 s, on `429, 500, 502, 503, 504` | Azure signals throttling as 503 `ServerBusy` / 500 `OperationTimedOut` and account request-rate limits as 429, and documents exponential backoff as the required response. **403 is deliberately not retried**: Azure Storage uses it for authorization failures (bad Shared Key signature, expired or under-scoped SAS), which waiting cannot fix |
-| `responseLimits.maxEntityBodySize` | 100 MB | Unset, this is unlimited, and a container is exactly where a multi-gigabyte object turns up. A blob above the cap fails that one blob; a prefix listing skips it from its listed size, without downloading it |
+| `responseLimits.maxEntityBodySize` | 100 MiB | Unset, this is unlimited, and a container is exactly where a multi-gigabyte object turns up. A blob above the cap fails that one blob; a prefix listing skips it from its listed size, without downloading it |
 
 Neither default is applied to a caller-supplied `blobs:BlobClient`.
 

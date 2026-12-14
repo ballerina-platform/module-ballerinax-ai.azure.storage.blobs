@@ -49,7 +49,7 @@ final http:ResponseLimitConfigs & readonly DEFAULT_RESPONSE_LIMITS = {
 isolated function maxBlobSize(blobs:ConnectionConfig config) returns int? {
     http:ResponseLimitConfigs? limits = applyConnectionDefaults(config).responseLimits;
     int maxSize = limits is () ? -1 : limits.maxEntityBodySize;
-    return maxSize > 0 ? maxSize : ();
+    return maxSize >= 0 ? maxSize : ();
 }
 
 // Constructs the Azure Blob Storage connector client from the connector's own
