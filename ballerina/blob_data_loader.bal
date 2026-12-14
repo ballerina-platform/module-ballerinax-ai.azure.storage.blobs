@@ -37,22 +37,6 @@ public isolated class TextDataLoader {
 
     # Initializes the Azure Blob Storage data loader.
     #
-    # The connection may be given in either of two forms:
-    #
-    # - a `blobs:ConnectionConfig` (Shared Key or SAS) — the loader constructs and owns its own
-    #   connector client, filling in a retry policy and a response-size cap when the caller set
-    #   neither; or
-    # - an already-constructed `blobs:BlobClient` — the loader reuses it, so a caller that
-    #   already talks to the storage account does not pay for a second HTTP connection pool.
-    #
-    # A caller-supplied client is **not owned** by the loader: the loader never closes or
-    # reconfigures it, and the caller remains responsible for its lifecycle — including the
-    # retry and response-limit settings, which are left exactly as the caller configured them.
-    #
-    # Every source is fully validated and normalized here rather than at load time, so a
-    # misconfigured source fails immediately instead of part-way through a long load, after
-    # documents have already been fetched and then discarded.
-    #
     # + azureConnection - The Azure Blob Storage connector configuration shared by all sources, or
     #                     an existing `blobs:BlobClient` to reuse (not owned by the loader)
     # + sources - One or more Azure Blob containers to load documents from
@@ -60,8 +44,9 @@ public isolated class TextDataLoader {
     public isolated function init(
             @display {label: "Azure Connection"} blobs:ConnectionConfig|blobs:BlobClient azureConnection,
             @display {label: "Data Sources"} Source[] sources) returns ai:Error? {
-        // Sources are validated before the connection is resolved, so a misconfigured source
-        // fails identically for both connection forms.
+        // Sources are validated here rather than at load time, so a misconfigured source fails
+        // before any document is fetched — and before the connection is resolved, so it fails
+        // identically for both connection forms.
         ResolvedSource[] resolved = check resolveSources(sources);
         blobs:BlobClient blobClient = azureConnection is blobs:BlobClient
             ? azureConnection
