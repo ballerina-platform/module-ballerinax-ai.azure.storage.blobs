@@ -100,16 +100,6 @@ isolated function resolveSources(Source[] sources) returns ResolvedSource[]|ai:E
         string[] paths = [];
         foreach string rawPath in src.paths {
             string path = normalizeBlobPath(rawPath);
-            // UPSTREAM (see `isAddressableBlobName`): the connector percent-encodes neither
-            // the request path nor the `prefix` query parameter, so such a path cannot be
-            // requested at all. Rejected here rather than at load time, because a configured
-            // path is a deliberate choice and the resulting 400 would name nothing useful.
-            if !isAddressableBlobName(path) {
-                return error ai:Error(string `The path '${rawPath}' cannot be used: the Azure ` +
-                    string `Storage connector does not percent-encode request paths, so blob ` +
-                    string `names and prefixes containing '#', '?', '%' or non-ASCII characters ` +
-                    string `are not addressable`);
-            }
             paths.push(path);
         }
         resolved.push({
@@ -170,7 +160,7 @@ isolated class BlobLoader {
         // Ambiguous file-or-folder path. The probe is a HEAD (`getBlobProperties`), not a GET:
         // it settles existence and yields the metadata needed to classify the blob without
         // downloading a single byte of a blob that may turn out to be an unsupported type.
-        blobs:ResponseHeaders|error properties = self.store->getBlobProperties(container, path);
+        blobs:ResponseHeaders|error properties = self.store->getBlobProperties(container, encodeBlobPath(path));
         if properties is blobs:ResponseHeaders {
             // Already loaded through another source or path: skip before downloading it again.
             if !markSeen(seen, container, path) {
@@ -181,7 +171,7 @@ isolated class BlobLoader {
         }
         if !isNotFoundError(properties) {
             return error ai:Error(string `Failed to load path '${path}' from container ` +
-                string `'${container}': ${properties.message()}`, properties);
+                string `'${container}': ${properties.message().trim()}`, properties);
         }
         // No exact blob. If the path looks like a file, a missing blob is an error; otherwise
         // treat it as a folder prefix and list it.
@@ -229,14 +219,15 @@ isolated class BlobLoader {
             returns ai:Document[]|ai:Error {
         ai:Document[] documents = [];
         int skipped = 0;
-        string? prefixArg = prefix == "" ? () : prefix;
+        string listed = listingPrefix(prefix);
+        string? prefixArg = listed == "" ? () : listed;
         string? marker = ();
         int pages = 0;
         while true {
             blobs:ListBlobResult|error result = self.store->listBlobs(container, marker, prefixArg);
             if result is error {
                 return error ai:Error(string `Failed to list blobs under prefix '${prefix}' in ` +
-                    string `container '${container}': ${result.message()}`, result);
+                    string `container '${container}': ${result.message().trim()}`, result);
             }
             skipped += self.collectPage(container, prefix, recursive, includeExtensions, seen,
                     result.blobList, documents);
@@ -273,23 +264,15 @@ isolated class BlobLoader {
             if name.endsWith("/") {
                 continue;
             }
+            // The listing may be wider than the prefix (see `listingPrefix`).
+            if !name.startsWith(prefix) {
+                continue;
+            }
             // Non-recursive: keep only blobs directly under the prefix (no further `/`).
             if !recursive && !isDirectChild(name, prefix) {
                 continue;
             }
             if !matchesExtensionFilter(name, includeExtensions) {
-                continue;
-            }
-            // UPSTREAM (see `isAddressableBlobName`): the connector cannot build a valid
-            // request path for a name containing `#`, `?`, `%`, or non-ASCII. Naming the real
-            // problem here beats letting it surface as an opaque 400, or — for `#` and `?` — as
-            // a successful download of the WRONG blob, which no error would ever reveal.
-            if !isAddressableBlobName(name) {
-                log:printWarn("Skipping an Azure Blob Storage file whose name cannot be addressed " +
-                        "by the connector: names containing '#', '?', '%' or non-ASCII characters " +
-                        "are not percent-encoded in the request path",
-                        fileName = name, container = container);
-                skipped += 1;
                 continue;
             }
             // Already loaded through an overlapping source or path. Checked before the download,
@@ -333,10 +316,10 @@ isolated class BlobLoader {
     // and size fall back to the download response.
     private isolated function fetchAndBuild(string container, BlobEntry entry, DocumentKind kind)
             returns ai:TextDocument|ai:Error {
-        blobs:BlobResult|error blob = self.store->getBlob(container, entry.name);
+        blobs:BlobResult|error blob = self.store->getBlob(container, encodeBlobPath(entry.name));
         if blob is error {
             return error ai:Error(string `Failed to download blob '${entry.name}' from container ` +
-                string `'${container}': ${blob.message()}`, blob);
+                string `'${container}': ${blob.message().trim()}`, blob);
         }
         BlobEntry enriched = {
             name: entry.name,

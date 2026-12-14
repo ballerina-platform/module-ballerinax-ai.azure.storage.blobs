@@ -44,7 +44,7 @@ The loader is initialized with the connector's own `blobs:ConnectionConfig` reco
 
 | Mechanism | `authorizationMethod` | `accessKeyOrSAS` holds | Best for |
 | --- | --- | --- | --- |
-| Shared Access Signature (SAS) | `blobs:SAS` | A SAS token — the query string **including the leading `?`**, e.g. `?sv=...&sig=...` | Scoped, time-limited, pre-signed access without sharing an account key |
+| Shared Access Signature (SAS) | `blobs:SAS` | A SAS token — the query string, e.g. `?sv=...&sig=...`; the leading `?` is added when missing (but not to a caller-supplied `blobs:BlobClient`) | Scoped, time-limited, pre-signed access without sharing an account key |
 | Shared Key (account access key) | `blobs:ACCESS_KEY` | One of the storage account's access keys | Full-account, server-to-server access; each request is signed with HMAC-SHA256 |
 
 > **Note:** Azure AD / Microsoft Entra ID (OAuth2) is **not** supported in this version, as the underlying connector authorizes with Shared Key and SAS only.
@@ -148,16 +148,9 @@ One extension is deliberately **not** treated as text: `.ts`, which is both Type
 
 Sources and paths may overlap freely — `paths: ["/", "/reports"]`, or the same container listed twice. Each blob is loaded **once**: duplicates are identified by `container` + blob name and skipped before they are downloaded, so an overlap costs neither a duplicate document nor a second request. Identical blob names in *different* containers are distinct and both load.
 
-### Blob name limitations
+### Blob names
 
-Blob names containing **`#`**, **`?`**, **`%`**, or **non-ASCII characters** cannot currently be loaded. The underlying `ballerinax/azure_storage_service.blobs` connector does not percent-encode the request path or the `prefix` query parameter, so such a name is either truncated at the `#` or `?` (which can silently return a *different* blob — and, under SAS auth, merges the token into the query the name just opened), rejected with a 400, or sent raw and mangled.
-
-The loader cannot correct this from the outside: pre-encoding the name would be double-encoded for SAS auth and would invalidate the Shared Key signature, which is computed over the decoded resource path. So instead:
-
-- a blob with such a name **discovered in a listing** is skipped with a warning naming the reason;
-- a **configured path** containing one of these characters is rejected at `init` with a clear error, rather than failing later with an opaque 400.
-
-This is a limitation of the connector, not of Azure: the names themselves are valid. It is resolved upstream by percent-encoding the path segment and the query values, and computing the Shared Key signature over the *decoded* resource path, as the Azure signing specification requires.
+Any valid blob name loads, including names with spaces, **`#`**, **`?`**, **`%`** or **non-ASCII characters**, under both SAS and Shared Key auth. The underlying `ballerinax/azure_storage_service.blobs` connector puts names into the request URL as given, so the loader percent-encodes each name before requesting it; documents and log messages keep the real name. For a folder path containing such a character, the listing is requested up to that character and filtered back to the full path.
 
 ### Retries and response limits
 
@@ -181,9 +174,7 @@ public function main() returns error? {
 
 `load()` returns a single `ai:Document` when exactly one blob is resolved, and an `ai:Document[]` otherwise (mirroring `ai:TextDataLoader`).
 
-Each returned `ai:TextDocument` carries metadata including the full blob name (`fileName`), the source `container`, and — when reported by Azure — the `mimeType` and `fileSize`. `fileName` alone is not unique across a load that spans several containers, so `container` + `fileName` is the key to trace a document back to the blob it came from.
-
-> **Note:** Azure's List Blobs response reports blob timestamps in RFC 1123 format, which the Ballerina `time` module's ISO 8601 parser does not accept, so `createdAt` / `modifiedAt` are currently omitted from the document metadata.
+Each returned `ai:TextDocument` carries metadata including the full blob name (`fileName`), the source `container`, and — when reported by Azure — the `mimeType`, `fileSize`, `createdAt` and `modifiedAt`. `fileName` alone is not unique across a load that spans several containers, so `container` + `fileName` is the key to trace a document back to the blob it came from.
 
 ## Configuration reference
 
@@ -194,7 +185,7 @@ The loader takes the connector's own `blobs:ConnectionConfig` (from `ballerinax/
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `accountName` | `string` | — | The Azure Storage account name; used to build the blob service endpoint |
-| `accessKeyOrSAS` | `string` | — | An account access key, or a SAS token (the query string **including the leading `?`**), interpreted per `authorizationMethod` |
+| `accessKeyOrSAS` | `string` | — | An account access key, or a SAS token (the query string, with or without the leading `?`), interpreted per `authorizationMethod` |
 | `authorizationMethod` | `blobs:AuthorizationMethod` | — | `blobs:ACCESS_KEY` (Shared Key) or `blobs:SAS` |
 | `httpVersion` | `http:HttpVersion` | `http:HTTP_1_1` | HTTP version understood by the client |
 | `timeout` | `decimal` | `60` | Response timeout, in seconds |

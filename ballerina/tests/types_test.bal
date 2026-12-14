@@ -48,7 +48,7 @@ isolated function testSourceExplicitValues() {
 isolated function testNewBlobClientWithSas() returns error? {
     blobs:ConnectionConfig config = {
         accountName: "contosostorage",
-        // A SAS token is the query string including the leading `?`.
+        // A SAS token is the query string; the leading `?` is added when missing.
         accessKeyOrSAS: "?sv=2022-11-02&ss=b&srt=co&sp=rl&sig=abc",
         authorizationMethod: blobs:SAS
     };
@@ -130,6 +130,50 @@ isolated function testEffectiveConfigDefaultsWhatTheCallerLeftUnset() {
     test:assertEquals(effective.responseLimits?.maxEntityBodySize,
             DEFAULT_RESPONSE_LIMITS.maxEntityBodySize);
     test:assertEquals(effective.accountName, config.accountName, "Unrelated fields pass through");
+}
+
+@test:Config {}
+isolated function testEffectiveConfigAddsTheMissingSasQuestionMark() {
+    blobs:ConnectionConfig config = {
+        accountName: "contosostorage",
+        accessKeyOrSAS: "sv=2022-11-02&sig=abc",
+        authorizationMethod: blobs:SAS
+    };
+    test:assertEquals(applyConnectionDefaults(config).accessKeyOrSAS, "?sv=2022-11-02&sig=abc");
+    test:assertEquals(config.accessKeyOrSAS, "sv=2022-11-02&sig=abc",
+            "The caller's config must not be mutated");
+}
+
+@test:Config {}
+isolated function testEffectiveConfigTrimsTheSasToken() {
+    // A token read from a file or env var often carries a stray space or trailing newline,
+    // which would otherwise end up in the request path.
+    blobs:ConnectionConfig config = {
+        accountName: "contosostorage",
+        accessKeyOrSAS: " sv=2022-11-02&sig=abc\n",
+        authorizationMethod: blobs:SAS
+    };
+    test:assertEquals(applyConnectionDefaults(config).accessKeyOrSAS, "?sv=2022-11-02&sig=abc");
+    config.accessKeyOrSAS = "  ?sv=2022-11-02&sig=abc ";
+    test:assertEquals(applyConnectionDefaults(config).accessKeyOrSAS, "?sv=2022-11-02&sig=abc");
+}
+
+@test:Config {}
+isolated function testEffectiveConfigLeavesOtherCredentialsAsGiven() {
+    blobs:ConnectionConfig sas = {
+        accountName: "contosostorage",
+        accessKeyOrSAS: "?sv=2022-11-02&sig=abc",
+        authorizationMethod: blobs:SAS
+    };
+    test:assertEquals(applyConnectionDefaults(sas).accessKeyOrSAS, "?sv=2022-11-02&sig=abc",
+            "A token that already has its `?` is not given a second one");
+    blobs:ConnectionConfig accessKey = {
+        accountName: "contosostorage",
+        accessKeyOrSAS: "dGhpcy1pcy1hLWZha2Uta2V5LWZvci10ZXN0aW5n",
+        authorizationMethod: blobs:ACCESS_KEY
+    };
+    test:assertEquals(applyConnectionDefaults(accessKey).accessKeyOrSAS,
+            "dGhpcy1pcy1hLWZha2Uta2V5LWZvci10ZXN0aW5n", "An access key is never prefixed");
 }
 
 @test:Config {}

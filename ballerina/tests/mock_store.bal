@@ -58,6 +58,7 @@ isolated client class MockBlobStore {
 
     // Every blob name passed to `getBlob`, in call order. Mutable, hence the lock.
     private string[] fetched = [];
+    private string?[] listedPrefixes = [];
 
     // + blobs - the account's contents
     // + pageSize - blobs per page, driving `NextMarker` pagination
@@ -72,6 +73,9 @@ isolated client class MockBlobStore {
 
     isolated remote function listBlobs(string container, string? marker, string? prefix)
             returns blobs:ListBlobResult|error {
+        lock {
+            self.listedPrefixes.push(prefix);
+        }
         // No delimiter: a prefix listing matches at every depth beneath it.
         MockBlob[] matching = from MockBlob blob in self.blobs
             where blob.container == container && (prefix is () || blob.name.startsWith(prefix))
@@ -151,15 +155,27 @@ isolated client class MockBlobStore {
         }
     }
 
+    // The `prefix` arguments `listBlobs` was called with, in order.
+    isolated function prefixes() returns string?[] {
+        lock {
+            return self.listedPrefixes.clone();
+        }
+    }
+
     isolated function fetchCount() returns int {
         lock {
             return self.fetched.length();
         }
     }
 
+    // Azure decodes the request path, and the loader sends names percent-encoded.
     private isolated function find(string container, string blobName) returns MockBlob? {
+        string|error name = decodePath(blobName);
+        if name is error {
+            return ();
+        }
         foreach MockBlob blob in self.blobs {
-            if blob.container == container && blob.name == blobName {
+            if blob.container == container && blob.name == name {
                 return blob;
             }
         }
@@ -167,9 +183,25 @@ isolated client class MockBlobStore {
     }
 }
 
+// Decodes a percent-encoded request path. An invalid escape is an error, as in the connector.
+isolated function decodePath(string path) returns string|error {
+    byte[] raw = path.toBytes();
+    byte[] decoded = [];
+    int i = 0;
+    while i < raw.length() {
+        if raw[i] == 0x25 {
+            decoded.push(<byte>check int:fromHexString(check string:fromBytes(raw.slice(i + 1, i + 3))));
+            i += 3;
+        } else {
+            decoded.push(raw[i]);
+            i += 1;
+        }
+    }
+    return string:fromBytes(decoded);
+}
+
 // Azure reports these in RFC 1123, which `time:utcFromString` rejects — see the `toUtc` note.
-// Kept in that form deliberately so the fixtures do not imply a parsing behaviour the loader
-// does not yet have.
+// Kept in that form deliberately so the fixtures exercise the same parsing path as Azure.
 const string MOCK_LAST_MODIFIED = "Thu, 10 Mar 2022 11:00:00 GMT";
 const string MOCK_CREATION_TIME = "Wed, 09 Mar 2022 10:00:00 GMT";
 

@@ -390,6 +390,15 @@ isolated function testToUtcParsesIso8601() {
 }
 
 @test:Config {}
+isolated function testToUtcParsesRfc1123() returns error? {
+    // The form Azure reports `Creation-Time`/`Last-Modified` in.
+    test:assertEquals(toUtc("Thu, 10 Mar 2022 11:00:00 GMT"),
+            check time:utcFromString("2022-03-10T11:00:00Z"));
+    test:assertEquals(toUtc("Mon, 1 Jan 2024 00:00:00 GMT"),
+            check time:utcFromString("2024-01-01T00:00:00Z"));
+}
+
+@test:Config {}
 isolated function testToUtcNilForNilOrUnparseable() {
     test:assertTrue(toUtc(()) is (), "() input yields ()");
     test:assertTrue(toUtc("not-a-timestamp") is (), "Unparseable input yields ()");
