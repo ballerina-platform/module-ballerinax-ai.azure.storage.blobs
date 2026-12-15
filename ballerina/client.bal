@@ -54,6 +54,11 @@ final http:ResponseLimitConfigs & readonly DEFAULT_RESPONSE_LIMITS = {
 // unbounded response body. Both are filled in here when the caller supplied neither — an
 // explicit value always wins, including one that deliberately disables retrying.
 isolated function newBlobClient(blobs:ConnectionConfig config) returns blobs:BlobClient|ai:Error {
+    // An empty token would otherwise only fail on the first request, as an opaque 403.
+    string token = config.accessKeyOrSAS.trim();
+    if config.authorizationMethod == blobs:SAS && (token == "" || token == "?") {
+        return error ai:Error("The Azure Blob Storage SAS token must not be empty");
+    }
     blobs:BlobClient|error blobClient = new (applyConnectionDefaults(config));
     if blobClient is error {
         return error ai:Error(
@@ -63,7 +68,8 @@ isolated function newBlobClient(blobs:ConnectionConfig config) returns blobs:Blo
 }
 
 // Returns the config the client is actually constructed from: the caller's, with `retryConfig`
-// and `responseLimits` filled in only where the caller left them unset.
+// and `responseLimits` filled in only where the caller left them unset, and a SAS token given
+// the leading `?` it may be missing.
 //
 // Kept separate from `newBlobClient` so the defaulting is directly observable. Asserting on the
 // caller's own record proves only that it was not mutated — it says nothing about what was
@@ -78,6 +84,13 @@ isolated function applyConnectionDefaults(blobs:ConnectionConfig config) returns
     }
     if effective.responseLimits is () {
         effective.responseLimits = DEFAULT_RESPONSE_LIMITS;
+    }
+    // The connector appends the token straight to the request path, so without its `?` the
+    // token corrupts the path. The Azure portal's container-level SAS token omits it. Trimmed
+    // first, since a token read from a file or env var often carries a stray newline.
+    if effective.authorizationMethod == blobs:SAS {
+        string token = effective.accessKeyOrSAS.trim();
+        effective.accessKeyOrSAS = token.startsWith("?") ? token : "?" + token;
     }
     return effective;
 }

@@ -21,6 +21,7 @@
 
 import ballerina/ai;
 import ballerina/test;
+import ballerina/time;
 
 // A small account: one container, a root file, a `reports/` folder with a nested sub-folder,
 // and one unsupported blob.
@@ -65,6 +66,21 @@ isolated function testLoadDocumentContentAndMetadata() returns error? {
         test:assertEquals(metadata["container"], "docs", "The source container is carried on the document");
     } else {
         test:assertFail("Expected a TextDocument");
+    }
+}
+
+@test:Config {}
+isolated function testLoadPopulatesAzureTimestamps() returns error? {
+    time:Utc created = check time:utcFromString("2022-03-09T10:00:00Z");
+    time:Utc modified = check time:utcFromString("2022-03-10T11:00:00Z");
+    // A named blob takes its timestamps from the properties headers and a listed blob from the
+    // listing, both in RFC 1123 form.
+    foreach string path in ["/readme.md", "/"] {
+        MockBlobStore store = new (sampleBlobs());
+        ai:Document[] documents = check loadAll(store, [{container: "docs", paths: [path]}]);
+        test:assertEquals(documents.length(), 1);
+        test:assertEquals(documents[0].metadata?.createdAt, created, path);
+        test:assertEquals(documents[0].metadata?.modifiedAt, modified, path);
     }
 }
 
@@ -390,50 +406,61 @@ isolated function testAStuckPaginationCursorIsReportedNotLoopedOn() {
     }
 }
 
-// ---- blob names the connector cannot address ---------------------------------
-// ⬆️ UPSTREAM: the connector does not percent-encode request paths. `#` truncates the path (so
-// a DIFFERENT blob may be returned, with no error at all), `%` gives a 400, and non-ASCII is
-// sent raw.
+// ---- blob names that need encoding --------------------------------------------
+// The connector puts names into the request URL as given, so the loader encodes them.
 
 @test:Config {}
-isolated function testUnaddressableBlobNamesAreSkippedInAListing() returns error? {
+isolated function testBlobNamesAreRequestedPercentEncoded() returns error? {
     MockBlob[] awkward = [
-        {container: "docs", name: "notes#1.txt", contentType: "text/plain", content: "hash".toBytes()},
-        {container: "docs", name: "what?.txt", contentType: "text/plain", content: "qm".toBytes()},
-        {container: "docs", name: "50%-done.txt", contentType: "text/plain", content: "pct".toBytes()},
-        {container: "docs", name: "résumé.txt", contentType: "text/plain", content: "acc".toBytes()},
-        {container: "docs", name: "fine.txt", contentType: "text/plain", content: "ok".toBytes()}
+        {container: "docs", name: "notes#1.txt", contentType: "text/plain", content: "a".toBytes()},
+        {container: "docs", name: "résumé.txt", contentType: "text/plain", content: "b".toBytes()},
+        {container: "docs", name: "my notes.txt", contentType: "text/plain", content: "c".toBytes()},
+        {container: "docs", name: "50%20off.txt", contentType: "text/plain", content: "d".toBytes()}
     ];
     MockBlobStore store = new (awkward);
     ai:Document[] documents = check loadAll(store, [{container: "docs"}]);
-    assertLoaded(documents, ["fine.txt"], "Unaddressable names are skipped, and the walk continues");
-    test:assertEquals(store.fetchedNames(), ["fine.txt"],
-            "An unaddressable blob is never requested, so it cannot silently return another blob");
+    assertLoaded(documents, ["50%20off.txt", "my notes.txt", "notes#1.txt", "résumé.txt"],
+            "Every valid name loads, under its real name");
+    test:assertEquals(store.fetchedNames().sort(),
+            ["50%2520off.txt", "my%20notes.txt", "notes%231.txt", "r%C3%A9sum%C3%A9.txt"]);
 }
 
 @test:Config {}
-isolated function testUnaddressableConfiguredPathIsRejectedAtInit() {
-    foreach string path in ["/notes#1.txt", "/what?.txt", "/50%-done.txt", "/résumés/"] {
-        ResolvedSource[]|ai:Error resolved = resolveSources([{container: "docs", paths: [path]}]);
-        if resolved is ai:Error {
-            test:assertTrue(resolved.message().includes("not addressable"), resolved.message());
-        } else {
-            test:assertFail(string `The path '${path}' cannot be requested and must be rejected`);
-        }
-    }
+isolated function testNamedBlobWithReservedCharactersLoads() returns error? {
+    MockBlob[] blobs = [{container: "docs", name: "q1 draft#2.txt", contentType: "text/plain", content: "x".toBytes()}];
+    ai:Document[] documents = check loadAll(new MockBlobStore(blobs), [{container: "docs", paths: ["q1 draft#2.txt"]}]);
+    assertLoaded(documents, ["q1 draft#2.txt"], "A configured path is encoded too");
 }
 
 @test:Config {}
-isolated function testOrdinaryPathsRemainAddressable() {
-    test:assertTrue(isAddressableBlobName("reports/2026/q1.pdf"));
-    test:assertTrue(isAddressableBlobName("a-b_c.d~e"));
-    test:assertTrue(isAddressableBlobName(""), "The container root is addressable");
-    test:assertFalse(isAddressableBlobName("a#b"));
-    // `?` opens the query string, so the path is truncated exactly as `#` truncates it — and
-    // under SAS auth the token the connector appends merges into that query.
-    test:assertFalse(isAddressableBlobName("a?b"));
-    test:assertFalse(isAddressableBlobName("a%20b"));
-    test:assertFalse(isAddressableBlobName("café.txt"));
+isolated function testFolderWithReservedCharactersIsListedUpToThem() returns error? {
+    MockBlob[] blobs = [
+        {container: "docs", name: "my notes/a.txt", contentType: "text/plain", content: "a".toBytes()},
+        {container: "docs", name: "my notesX/b.txt", contentType: "text/plain", content: "b".toBytes()},
+        {container: "docs", name: "my/c.txt", contentType: "text/plain", content: "c".toBytes()}
+    ];
+    MockBlobStore store = new (blobs);
+    ai:Document[] documents = check loadAll(store, [{container: "docs", paths: ["my notes/"], recursive: true}]);
+    assertLoaded(documents, ["my notes/a.txt"], "The wider listing is filtered back to the real prefix");
+    test:assertEquals(store.prefixes(), ["my"]);
+}
+
+@test:Config {}
+isolated function testEncodeBlobPath() {
+    test:assertEquals(encodeBlobPath("reports/2026/q1.pdf"), "reports/2026/q1.pdf");
+    test:assertEquals(encodeBlobPath("a-b_c.d~e"), "a-b_c.d~e");
+    test:assertEquals(encodeBlobPath("my report.txt"), "my%20report.txt");
+    test:assertEquals(encodeBlobPath("a#b?c"), "a%23b%3Fc");
+    test:assertEquals(encodeBlobPath("50%20off+1"), "50%2520off%2B1");
+    test:assertEquals(encodeBlobPath("café/x"), "caf%C3%A9/x");
+}
+
+@test:Config {}
+isolated function testListingPrefix() {
+    test:assertEquals(listingPrefix("reports/2026/"), "reports/2026/");
+    test:assertEquals(listingPrefix("my notes/"), "my");
+    test:assertEquals(listingPrefix("café/"), "caf");
+    test:assertEquals(listingPrefix(""), "");
 }
 
 // ---- load() arity ------------------------------------------------------------

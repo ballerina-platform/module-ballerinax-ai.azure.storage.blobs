@@ -48,6 +48,22 @@ isolated function testInitWithEmptyContainerFails() {
     }
 }
 
+@test:Config {
+    dataProvider: emptySasTokens
+}
+isolated function testInitRejectsAnEmptySasToken(string token) {
+    // Caught here rather than on the first request, where it would fail as an opaque 403.
+    blobs:ConnectionConfig config = {accountName: "acct", accessKeyOrSAS: token, authorizationMethod: blobs:SAS};
+    TextDataLoader|ai:Error loader = new (config, [{container: "documents"}]);
+    if loader is ai:Error {
+        test:assertTrue(loader.message().includes("SAS token must not be empty"), loader.message());
+    } else {
+        test:assertFail(string `Expected an error for the empty SAS token '${token}'`);
+    }
+}
+
+isolated function emptySasTokens() returns string[][] => [[""], ["  "], ["?"], [" ? \n"]];
+
 @test:Config {}
 isolated function testInitWithSourcesSucceeds() returns error? {
     TextDataLoader _ = check new (TEST_CONFIG, [{container: "documents"}]);
@@ -85,26 +101,17 @@ isolated function testInitAcceptsASourceThatSelectsNothing() returns error? {
 }
 
 @test:Config {
-    dataProvider: unaddressablePaths
+    dataProvider: reservedPaths
 }
-isolated function testInitRejectsAnUnaddressablePath(string path) {
-    // UPSTREAM (see `isAddressableBlobName`): the connector percent-encodes neither the
-    // request path nor the `prefix` query parameter, so such a path is rejected here rather
-    // than as an opaque 400 — or, for `#` and `?`, a silent hit on a DIFFERENT blob.
-    TextDataLoader|ai:Error loader = new (TEST_CONFIG, [{container: "documents", paths: [path]}]);
-    if loader is ai:Error {
-        test:assertTrue(loader.message().includes("cannot be used"), loader.message());
-    } else {
-        test:assertFail(string `Expected an error for the unaddressable path '${path}'`);
-    }
+isolated function testInitAcceptsAPathWithReservedCharacters(string path) returns error? {
+    // Such a path is percent-encoded when requested (see `encodeBlobPath`), not rejected.
+    TextDataLoader _ = check new (TEST_CONFIG, [{container: "documents", paths: [path]}]);
 }
 
-// `#` and `?` only: both truncate the request path, so they are the cases where the request
-// SUCCEEDS against the wrong blob. The full character set is covered against `resolveSources`
-// in `load_test.bal`; what this adds is that the rejection reaches the public constructor.
-isolated function unaddressablePaths() returns string[][] => [
+isolated function reservedPaths() returns string[][] => [
     ["reports/q1#draft.pdf"],
-    ["reports/q1?draft.pdf"]
+    ["reports/q1?draft.pdf"],
+    ["reports/q1 draft.pdf"]
 ];
 
 // ---- normalizeBlobPath -------------------------------------------------------

@@ -256,15 +256,28 @@ isolated function matchesExtensionFilter(string fileName, string[]? includeExten
     return false;
 }
 
-// Parses an ISO 8601 timestamp into `time:Utc`, or `()` if absent/unparseable.
+// Parses a timestamp into `time:Utc`, or `()` if absent/unparseable.
 // Azure's List Blobs XML reports `Creation-Time`/`Last-Modified` in RFC 1123 form, which
-// `time:utcFromString` does not accept, so those are dropped gracefully.
+// `time:utcFromString` does not accept, so that form is parsed as an RFC 5322 date instead.
+// Its `GMT` zone is rewritten as `+0000` first: `ballerina/time` 2.8.x rejects the name (2.9.0
+// accepts it), so the rewrite can go once 2.9.0 is the minimum.
 isolated function toUtc(string? dateTime) returns time:Utc? {
     if dateTime is () {
         return ();
     }
     time:Utc|error utc = time:utcFromString(dateTime);
-    return utc is time:Utc ? utc : ();
+    if utc is time:Utc {
+        return utc;
+    }
+    string emailDate = dateTime.endsWith(" GMT")
+        ? dateTime.substring(0, dateTime.length() - 4) + " +0000"
+        : dateTime;
+    time:Civil|error civil = time:civilFromEmailString(emailDate);
+    if civil is error {
+        return ();
+    }
+    time:Utc|error fromCivil = time:utcFromCivil(civil);
+    return fromCivil is time:Utc ? fromCivil : ();
 }
 
 // Normalizes a configured blob path into an Azure blob-name prefix: trims it, drops a
@@ -325,34 +338,42 @@ isolated function propDecimal(map<json> properties, string key) returns decimal?
     return ();
 }
 
-// Reports whether a blob name can be addressed through the connector at all.
-//
-// UPSTREAM: `ballerinax/azure_storage_service.blobs` interpolates the blob name straight
-// into the request path without percent-encoding it. Characters that are legal in an Azure
-// blob name therefore break:
-//
-// - `#` starts a URI fragment, so the path is silently TRUNCATED at it and the request either
-//   404s or, worse, addresses a different blob than the one intended;
-// - `?` starts the query string, truncating the path the same way — and under SAS auth the
-//   token the connector appends merges into the query the name just opened;
-// - `%` begins a percent-escape the server then fails to decode, giving a 400;
-// - non-ASCII is sent raw, which is not valid in a request line and is rejected or mangled.
-//
-// The loader cannot fix this — pre-encoding the name here would be double-encoded for SAS auth
-// and would break the Shared Key signature, which is computed over the decoded resource path.
-// So such blobs are identified and skipped with a clear warning instead of failing with an
-// opaque 400/404 from somewhere deep in the connector. See the README's "Blob name
-// limitations".
-isolated function isAddressableBlobName(string blobName) returns boolean {
-    // `?` fails exactly as `#` does: unencoded, it starts the query string, so the path is
-    // truncated at it — and under SAS auth the appended token merges into the query the name
-    // just opened, corrupting both.
-    if blobName.includes("#") || blobName.includes("%") || blobName.includes("?") {
-        return false;
+// Percent-encodes a blob name for the request path, keeping the `/` separators, e.g.
+// `names/Q1 report#2.txt` -> `names/Q1%20report%232.txt`. The connector puts names into the
+// URL as given, so an unencoded `#` cuts the request short (the SAS goes with it), a space
+// breaks Shared Key signing, and a non-ASCII name is rejected. Only the request is encoded;
+// documents and messages keep the real name.
+isolated function encodeBlobPath(string path) returns string {
+    string encoded = "";
+    foreach byte b in path.toBytes() {
+        if isUnreservedPathByte(b) {
+            encoded += checkpanic string:fromCodePointInt(b);
+        } else {
+            string hex = b.toHexString().toUpperAscii();
+            encoded += hex.length() == 1 ? "%0" + hex : "%" + hex;
+        }
     }
-    // Any code point above U+007F is non-ASCII. `blobName.toBytes()` is UTF-8, so a name that
-    // is pure ASCII has exactly as many bytes as code points.
-    return blobName.toBytes().length() == blobName.length();
+    return encoded;
+}
+
+// RFC 3986 unreserved characters, plus `/` as the segment separator.
+isolated function isUnreservedPathByte(byte b) returns boolean =>
+    (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39)
+        || b == 0x2D || b == 0x2E || b == 0x5F || b == 0x7E || b == 0x2F;
+
+// The `prefix` sent to List Blobs: the prefix up to its first character that needs encoding.
+// Shared Key signs the query value as given while Azure checks it decoded, so an encoded
+// prefix fails with a 403; `collectPage` filters the wider listing back to the real prefix.
+isolated function listingPrefix(string prefix) returns string {
+    // Every byte before the first reserved one is ASCII, so the byte count is the length.
+    int length = 0;
+    foreach byte b in prefix.toBytes() {
+        if !isUnreservedPathByte(b) {
+            break;
+        }
+        length += 1;
+    }
+    return prefix.substring(0, length);
 }
 
 // Parses a numeric header value (e.g. `Content-Length`) as a `decimal`, or `()` when the
